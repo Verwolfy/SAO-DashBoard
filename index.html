@@ -187,7 +187,7 @@
                 <div class="flex items-center gap-3">
                     <i class="fa-solid fa-chart-line text-brand text-3xl"></i>
                     <div>
-                        <h1 class="text-xl font-bold tracking-wide text-gray-900 dark:text-white">Business Dev. DB V3.5.1</h1>
+                        <h1 class="text-xl font-bold tracking-wide text-gray-900 dark:text-white">Business Dev. DB V3.6</h1>
                         <p class="text-xs text-gray-500 dark:text-gray-400">Suivi Ventes & Production</p>
                     </div>
                 </div>
@@ -1451,151 +1451,196 @@
         }
         function parseAnalysisReport(rows) {
             if (!Array.isArray(rows) || rows.length < 20 || !Array.isArray(rows[0]) || rows[0].length < 12) {
-                throw new Error('Format de synthèse inconnu : attendu un rapport 13 colonnes avec quatre sections.');
+                throw new Error('SYNTHESE_ANALYSE : structure de 13 colonnes attendue.');
             }
-            const get = (line, col) => String(rows[line - 1]?.[col - 1] ?? '').trim();
-            const num = (line, col) => analysisNumber(get(line, col));
-            if (!/ANALYSE/i.test(get(2, 2)) || !/Catégorie de Défaillance/i.test(get(9, 2)) || !/Segment & Canal/i.test(get(19, 2))) {
-                throw new Error('Les sections Causes et Canaux attendues sont introuvables dans le CSV.');
+            const get=(index,col)=>String(rows[index]?.[col-1]??'').trim();
+            const num=(index,col)=>analysisNumber(get(index,col));
+            const find=(pattern,col=2)=>rows.findIndex(row=>pattern.test(String(row?.[col-1]??'')));
+            if(!/ANALYSE/i.test(get(1,2)))throw new Error('SYNTHESE_ANALYSE : en-tête de rapport introuvable.');
+            const causesHeader=find(/^Catégorie de Défaillance$/i);
+            const causeTotal=find(/^TOTAL PERTES/i);
+            const channelsHeader=find(/^Segment & Canal$/i);
+            const channelsTotal=find(/^TOTAL CONSOLIDÉ$/i);
+            if(causesHeader<0 || causeTotal<=causesHeader || channelsHeader<0 ||
+                channelsTotal<=channelsHeader)throw new Error('SYNTHESE_ANALYSE : sections causes et canaux introuvables.');
+            const reportHeading=get(2,2);
+            const weekMatch=reportHeading.match(/semaine\s*(\d{1,2})/i);
+            const yearMatch=reportHeading.match(/\b(20\d{2})\b/);
+            const daysMatch=reportHeading.match(/\b(\d{1,2})\s*jours?\s*(?:de\s+suivi|pris\s+en\s+charge|comptabilisés?)/i);
+            const endMatch=reportHeading.match(/\b\d{1,2}\/\d{1,2}\s+au\s+(\d{1,2})\/(\d{1,2})\/(20\d{2})\b/i);
+            const endDate=endMatch?historyDateISO(endMatch[1].padStart(2,'0')+'/' +
+                endMatch[2].padStart(2,'0')+'/'+endMatch[3]):null;
+            const causes=[];
+            for(let i=causesHeader+1;i<causeTotal;i++){
+                if(!get(i,2))continue;
+                causes.push({name:get(i,2),incidents:get(i,3),loss:num(i,4),
+                    share:num(i,5),criticality:get(i,6),owner:get(i,7)});
             }
-            const reportHeading = get(3, 2);
-            const weekMatch = reportHeading.match(/semaine\s*(\d{1,2})/i);
-            const yearMatch = reportHeading.match(/\b(20\d{2})\b/);
-            // La durée provient du rapport CSV (ex. « 7 jours de suivi »), pas des jours du calendrier.
-            const countedDaysMatch = reportHeading.match(/\b(\d{1,2})\s*jours?\s*(?:de\s+suivi|pris\s+en\s+charge|comptabilisés?)\b/i);
-            const reportedDays = countedDaysMatch ? Number(countedDaysMatch[1]) : null;
-            const causes = [];
-            for (let row = 10; row <= 15; row++) {
-                if (!get(row, 2)) continue;
-                causes.push({
-                    name: get(row, 2), incidents: get(row, 3),
-                    loss: num(row, 4), share: num(row, 5),
-                    criticality: get(row, 6), owner: get(row, 7)
-                });
+            const channels=[];
+            for(let i=channelsHeader+1;i<channelsTotal;i++){
+                if(!get(i,2))continue;
+                const target=num(i,3),actual=num(i,4);
+                channels.push({name:get(i,2),target,actual,gap:num(i,5),
+                    rate:target>0&&actual!==null?100*actual/target:null,risk:get(i,7)});
             }
-            const channels = [];
-            for (let row = 20; row <= 27; row++) {
-                if (!get(row, 2)) continue;
-                const target = num(row, 3), actual = num(row, 4);
-                channels.push({
-                    name: get(row, 2), target, actual, gap: num(row, 5),
-                    rate: target > 0 && actual !== null ? 100 * actual / target : null,
-                    risk: get(row, 7)
-                });
+            const insights=[];
+            for(let i=causesHeader+1;i<=causeTotal;i++){
+                if(!get(i,9))continue;
+                insights.push({theme:get(i,9),finding:get(i,10),impact:get(i,11),
+                    risk:get(i,12),lever:get(i,13)});
             }
-            const insights = [];
-            for (let row = 10; row <= 16; row++) {
-                if (!get(row, 9)) continue;
-                insights.push({
-                    theme: get(row, 9), finding: get(row, 10), impact: get(row, 11),
-                    risk: get(row, 12), lever: get(row, 13)
-                });
+            const actions=[];
+            for(let i=channelsHeader+1;i<channelsTotal;i++){
+                const priority=get(i,9);
+                if(!priority || priority==='-')continue;
+                actions.push({priority,domain:get(i,10),measure:get(i,11),
+                    owner:get(i,12),deadline:get(i,13)});
             }
-            const actions = [];
-            for (let row = 20; row <= 27; row++) {
-                if (!get(row, 9)) continue;
-                actions.push({
-                    priority: get(row, 9), domain: get(row, 10),
-                    measure: get(row, 11), owner: get(row, 12), deadline: get(row, 13)
-                });
-            }
-            if (!causes.length || !channels.length) throw new Error('Le rapport est incomplet : causes ou canaux absents.');
-            const result = {
-                week: weekMatch ? Number(weekMatch[1]) : null,
-                year: yearMatch ? Number(yearMatch[1]) : null,
-                countedDays: reportedDays !== null && reportedDays >= 0 && reportedDays <= 7 ? reportedDays : null,
-                target: num(5, 2), actual: num(5, 4),
-                gap: num(5, 6), losses: num(5, 8),
-                mainCause: get(5, 10), rate: num(5, 12),
-                causes, channels, insights, actions, warnings: []
-            };
-            const totalCauses = causes.reduce((sum, c) => sum + (c.loss ?? 0), 0);
-            const totalChannels = channels.reduce((sum, c) => sum + (c.actual ?? 0), 0);
-            if (result.losses !== null && Math.abs(totalCauses - Math.abs(result.losses)) > 0.5)
-                result.warnings.push('Somme des causes différente du total déclaré : ' + formatVal(totalCauses) + ' t / ' + formatVal(Math.abs(result.losses)) + ' t.');
-            if (result.actual !== null && Math.abs(totalChannels - result.actual) > 0.5)
-                result.warnings.push('Somme des canaux différente des ventes déclarées : ' + formatVal(totalChannels) + ' t / ' + formatVal(result.actual) + ' t.');
-            if (result.gap !== null && result.target !== null && result.actual !== null &&
-                Math.abs((result.actual - result.target) - result.gap) > 0.5)
-                result.warnings.push('Écart commercial incohérent entre objectif et réalisé.');
+            if(!causes.length||!channels.length)throw new Error('SYNTHESE_ANALYSE : diagnostic incomplet.');
+            const result={week:weekMatch?Number(weekMatch[1]):null,
+                year:yearMatch?Number(yearMatch[1]):null,
+                countedDays:daysMatch?Number(daysMatch[1]):null,endDate,
+                target:num(4,2),actual:num(4,4),gap:num(4,6),losses:num(4,8),
+                mainCause:get(4,10),rate:num(4,12),causes,channels,insights,actions,warnings:[]};
+            const causeSum=causes.reduce((v,c)=>v+(c.loss??0),0);
+            const channelSum=channels.reduce((v,c)=>v+(c.actual??0),0);
+            if(result.losses!==null&&Math.abs(causeSum-Math.abs(result.losses))>Math.max(.5,causes.length*.55))
+                result.warnings.push('Somme des causes différente du total du rapport.');
+            if(result.actual!==null&&Math.abs(channelSum-result.actual)>Math.max(.5,channels.length*.55))
+                result.warnings.push('Somme des canaux différente des ventes déclarées.');
+            if(result.gap!==null&&result.actual!==null&&result.target!==null&&
+                Math.abs(result.actual-result.target-result.gap)>1.5)
+                result.warnings.push('Écart du rapport incohérent avec objectif et ventes.');
             return result;
         }
 
-
-        // --- V3.5 : Historique opérationnel à granularité quotidienne ---
-        const HISTORY_CAUSES = Object.freeze([
-            'Fiabilité Équipements Usine', 'Flotte Camions & Coordination',
-            'Disponibilité Produits & Stocks', 'Logistique Marché & No-Show',
-            'Énergie & Réseau CIE', 'Commandes & Demande Marché'
+        // --- V3.6 : sources de l'onglet Analyse Hebdomadaire uniquement ---
+        const HISTORY_CAUSES=Object.freeze([
+            'Fiabilité Équipements Usine','Flotte Camions & Coordination',
+            'Disponibilité Produits & Stocks','Logistique Marché & No-Show',
+            'Énergie & Réseau CIE','Commandes & Demande Marché',
+            'Systèmes IT & Connexion','Météo & Intempéries',
+            'Décalage Constatation / Report Calendaire'
         ]);
 
         function historyDateISO(value) {
-            const match = String(value ?? '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-            if (!match) return null;
-            const d = Number(match[1]), m = Number(match[2]), y = Number(match[3]);
-            const utc = new Date(Date.UTC(y,m-1,d));
-            if (utc.getUTCFullYear()!==y || utc.getUTCMonth()!==m-1 || utc.getUTCDate()!==d) return null;
+            const match=String(value??'').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+            if(!match)return null;
+            const d=Number(match[1]),m=Number(match[2]),y=Number(match[3]);
+            const utc=new Date(Date.UTC(y,m-1,d));
+            if(utc.getUTCFullYear()!==y||utc.getUTCMonth()!==m-1||utc.getUTCDate()!==d)return null;
             return utc.toISOString().slice(0,10);
         }
         function historyISOWeek(value) {
-            const d = new Date(value + 'T00:00:00Z');
-            const weekday = d.getUTCDay() || 7;
+            const d=new Date(value+'T00:00:00Z'),weekday=d.getUTCDay()||7;
             d.setUTCDate(d.getUTCDate()+4-weekday);
-            const y=d.getUTCFullYear(), jan1=new Date(Date.UTC(y,0,1));
-            return {year:y,week:Math.ceil(((d-jan1)/86400000+1)/7)};
+            const year=d.getUTCFullYear(),jan1=new Date(Date.UTC(year,0,1));
+            return {year,week:Math.ceil(((d-jan1)/86400000+1)/7)};
         }
         function historyParseRecap(rows) {
-            const need = ['Date','Segment','Objectif Ventes','Ventes Par segment','Déviation','Commentaire','Catégorie Défaillance','Pertes (T)','Année Auto'];
-            if (!rows?.length || need.some(h=>!Object.hasOwn(rows[0],h))) throw new Error('RECAP_VT : colonnes attendues absentes.');
+            const need=['Date','Segment','Objectif Ventes','Ventes Par segment',
+                'Déviation','Catégorie Défaillance','Pertes (T)'];
+            if(!rows?.length||need.some(h=>!Object.hasOwn(rows[0],h)))
+                throw new Error('RECAP_VT : colonnes attendues absentes.');
             const seen=new Set(),data=[];
             rows.forEach((r,i)=>{
-                if (!Object.values(r).some(v=>String(v??'').trim())) return;
-                const date=historyDateISO(r.Date), segment=String(r.Segment||'').trim();
-                if (!date || !segment) throw new Error('RECAP_VT : date ou canal invalide à la ligne '+(i+2));
+                if(!Object.values(r).some(v=>String(v??'').trim()))return;
+                const date=historyDateISO(r.Date),segment=String(r.Segment||'').trim();
+                if(!date||!segment)throw new Error('RECAP_VT : date/canal invalide, ligne '+(i+2));
                 const key=date+'|'+segment.toLowerCase();
-                if (seen.has(key)) throw new Error('RECAP_VT : doublon Date + Segment ('+key+')');
+                if(seen.has(key))throw new Error('RECAP_VT : doublon '+key);
                 seen.add(key);
-                const sales=analysisNumber(r['Ventes Par segment']);
                 const target=analysisNumber(r['Objectif Ventes']);
-                const gap=analysisNumber(r['Déviation']);
+                let sales=analysisNumber(r['Ventes Par segment']);
+                let gap=analysisNumber(r['Déviation']);
+                const originalSalesMissing=sales===null;
+                if(sales===null&&target!==null&&gap!==null)sales=target+gap;
+                if(gap===null&&target!==null&&sales!==null)gap=sales-target;
+                if(target!==null&&sales!==null&&gap!==null&&Math.abs(sales-target-gap)>.11)
+                    throw new Error('RECAP_VT : ventes, objectif et écart incohérents, ligne '+(i+2));
                 const loss=analysisNumber(r['Pertes (T)']);
-                if (sales===null || gap===null || (target!==null && Math.abs(sales-target-gap)>.051)) {
-                    throw new Error('RECAP_VT : indicateurs incompatibles à la ligne '+(i+2));
-                }
+                if(loss!==null&&loss<-.01)throw new Error('RECAP_VT : perte négative, ligne '+(i+2));
                 const category=String(r['Catégorie Défaillance']||'').trim();
-                const tags=category ? category.split(',').map(x=>x.trim()).filter(Boolean):[];
-                const known=tags.length>0 && tags.every(x=>HISTORY_CAUSES.includes(x));
+                const tags=category?category.split(',').map(x=>x.trim()).filter(Boolean):[];
+                // Une perte peut avoir plusieurs commentaires, mais un seul tonnage attribué :
+                // ne jamais affecter la même perte à plusieurs catégories.
+                const cause=tags.length===1&&HISTORY_CAUSES.includes(tags[0])?tags[0]:null;
                 const w=historyISOWeek(date);
                 data.push({date,year:Number(date.slice(0,4)),month:Number(date.slice(5,7)),
                     week:w.week,weekYear:w.year,segment,target,sales,gap,
-                    deficit:loss??0,classified:known?(loss??0):0,
-                    unclassified:known?0:(loss??0),category,tags,comment:String(r.Commentaire||'').trim()});
+                    deficit:loss??0,classified:cause?(loss??0):0,
+                    unclassified:cause?0:(loss??0),cause,category,tags,
+                    comment:String(r.Commentaire||'').trim(),
+                    inferredSales:originalSalesMissing&&sales!==null,
+                    missingSales:sales===null,missingGap:gap===null});
             });
             return data.sort((a,b)=>a.date.localeCompare(b.date)||a.segment.localeCompare(b.segment));
         }
         function historyParseWeekly(rows) {
-            const required=['Année','Semaine','Date Début','Date Fin','Segment','Objectif (T)',
-                'Ventes Réelles (T)','Total Pertes Quantifiées (T)',...HISTORY_CAUSES];
-            if (!rows?.length || required.some(h=>!Object.hasOwn(rows[0],h)))throw new Error('HISTORIQUE_HEBDO : colonnes attendues absentes.');
+            const required=['Année','Semaine','Date Début','Date Fin','Segment',
+                'Objectif (T)','Ventes Réelles (T)','Total Pertes Quantifiées (T)',...HISTORY_CAUSES];
+            if(!rows?.length||required.some(h=>!Object.hasOwn(rows[0],h)))
+                throw new Error('HISTORIQUE_HEBDO : colonnes attendues absentes (neuf causes requises).');
             const seen=new Set(),data=[];
             rows.forEach((r,i)=>{
-                if (!Object.values(r).some(v=>String(v??'').trim())) return;
-                const year=Number(r['Année']),week=Number(r.Semaine),segment=String(r.Segment||'').trim();
+                if(!Object.values(r).some(v=>String(v??'').trim()))return;
+                const year=Number(r['Année']),week=Number(r.Semaine),
+                    segment=String(r.Segment||'').trim();
                 const start=historyDateISO(r['Date Début']),end=historyDateISO(r['Date Fin']);
                 const key=year+'|'+week+'|'+segment.toLowerCase();
-                if (!Number.isInteger(year)||!Number.isInteger(week)||week<1||week>53||!start||!end||!segment||end<start)
-                    throw new Error('HISTORIQUE_HEBDO : période ou canal invalide à la ligne '+(i+2));
-                if (seen.has(key))throw new Error('HISTORIQUE_HEBDO : doublon '+key);
+                if(!Number.isInteger(year)||!Number.isInteger(week)||week<1||week>53||
+                    !start||!end||!segment||end<start)
+                    throw new Error('HISTORIQUE_HEBDO : date/canal invalide, ligne '+(i+2));
+                if(seen.has(key))throw new Error('HISTORIQUE_HEBDO : doublon '+key);
                 seen.add(key);
-                const causes=Object.fromEntries(HISTORY_CAUSES.map(name=>[name,analysisNumber(r[name])??0]));
+                const causes=Object.fromEntries(HISTORY_CAUSES.map(c=>[c,analysisNumber(r[c])??0]));
                 const classified=analysisNumber(r['Total Pertes Quantifiées (T)'])??0;
-                if(Math.abs(Object.values(causes).reduce((v,x)=>v+x,0)-classified)>.051)
-                    throw new Error('HISTORIQUE_HEBDO : somme des causes incohérente à la ligne '+(i+2));
-                data.push({year,week,segment,start,end,causes,classified,
-                    target:analysisNumber(r['Objectif (T)']),sales:analysisNumber(r['Ventes Réelles (T)'])});
+                if(Math.abs(Object.values(causes).reduce((v,x)=>v+x,0)-classified)>.11)
+                    throw new Error('HISTORIQUE_HEBDO : somme des neuf causes incohérente, ligne '+(i+2));
+                const from=historyISOWeek(start),to=historyISOWeek(end);
+                // S16/2026 mélange 2025 et 2026 : conserver les lignes pour le contrôle,
+                // mais ne jamais injecter leurs valeurs dans les KPI.
+                const periodValid=from.year===year&&from.week===week&&
+                    to.year===year&&to.week===week;
+                data.push({year,week,segment,start,end,periodValid,causes,classified,
+                    target:analysisNumber(r['Objectif (T)']),
+                    sales:analysisNumber(r['Ventes Réelles (T)']),
+                    gap:analysisNumber(r['Écart Net (T)'])});
             });
             return data;
         }
+        function historyAuditSummary(){
+            const map=new Map();
+            for(const r of State.recapRows){
+                const key=r.weekYear+'|'+r.week+'|'+r.segment.toLowerCase();
+                if(!map.has(key))map.set(key,{target:0,sales:0,gap:0,classified:0,
+                    causes:Object.fromEntries(HISTORY_CAUSES.map(c=>[c,0]))});
+                const a=map.get(key);
+                a.target+=r.target??0;a.sales+=r.sales??0;a.gap+=r.gap??0;
+                a.classified+=r.classified;
+                if(r.cause)a.causes[r.cause]+=r.classified;
+            }
+            let matched=0,invalid=0,missing=0;const mismatches=[];
+            for(const w of State.historyRows){
+                if(!w.periodValid){invalid++;continue;}
+                const key=w.year+'|'+w.week+'|'+w.segment.toLowerCase();
+                const a=map.get(key);
+                if(!a){missing++;continue;}
+                const fields=['target','sales','gap','classified',
+                    ...HISTORY_CAUSES.map(x=>'cause:'+x)];
+                const bad=fields.filter(k=>{
+                    const diff=k.startsWith('cause:')?
+                        (a.causes[k.slice(6)]-(w.causes[k.slice(6)]??0)):
+                        (a[k]-(w[k]??0));
+                    return Math.abs(diff)>.15;
+                });
+                if(bad.length)mismatches.push({year:w.year,week:w.week,
+                    segment:w.segment,fields:bad});
+                else matched++;
+            }
+            return {matched,invalid,missing,mismatches,total:State.historyRows.length};
+        }
+
         // Les callbacks réseau PapaParse peuvent transmettre un ProgressEvent (sans message).
         // Ne jamais exposer "[object ProgressEvent]" à l'utilisateur.
         function publishedCsvErrorMessage(error) {
@@ -1907,15 +1952,21 @@
             run(0);
         }
 
-        function getAnalysisSalesPeriod(a = State.analysis) {
-            if (!a || !a.week) return { year: null, rows: [], lastSalesDate: null, bounds: null };
-            const byWeek = State.raw.filter(row => row._DATE_SORT > 0 && analysisIsoPeriod(row._DATE_SORT)?.week === a.week);
-            const years = [...new Set(byWeek.map(row => analysisIsoPeriod(row._DATE_SORT).year))].sort((x,y)=>y-x);
-            const year = a.year || years[0] || null;
-            const rows = byWeek.filter(row => analysisIsoPeriod(row._DATE_SORT).year === year);
-            const bounds = analysisIsoWeekBounds(year, a.week);
-            const lastSalesDate = analysisReportLastDate(bounds, a.countedDays);
-            return { year, rows, lastSalesDate, bounds };
+        function getAnalysisSalesPeriod(a=State.analysis) {
+            if(!a||!a.week)return {year:null,rows:[],lastSalesDate:null,bounds:null};
+            const byWeek=State.raw.filter(r=>r._DATE_SORT>0&&
+                analysisIsoPeriod(r._DATE_SORT)?.week===a.week);
+            const years=[...new Set(byWeek.map(r=>analysisIsoPeriod(r._DATE_SORT).year))]
+                .sort((x,y)=>y-x);
+            const year=a.year||years[0]||null;
+            const rows=byWeek.filter(r=>analysisIsoPeriod(r._DATE_SORT).year===year);
+            const bounds=analysisIsoWeekBounds(year,a.week);
+            const recapDates=State.recapRows.filter(r=>r.week===a.week&&r.weekYear===year)
+                .map(r=>r.date).sort();
+            const latest=a.endDate||recapDates.at(-1);
+            const lastSalesDate=latest?new Date(latest+'T00:00:00Z'):
+                analysisReportLastDate(bounds,a.countedDays);
+            return {year,rows,lastSalesDate,bounds};
         }
 
         function updateAnalysisNavigation() {
