@@ -1704,29 +1704,34 @@
         function historySelectedData() {
             const all=State.recapRows,view=State.historyView;
             if(!all.length)return null;
-            const years=[...new Set(all.map(r=>r.year))].sort((a,b)=>b-a);
+            const years=[...new Set(all.flatMap(r=>[r.year,r.weekYear]))].sort((a,b)=>b-a);
             if(!years.includes(view.year))view.year=years[0];
             const inYear=all.filter(r=>r.year===view.year);
             const months=[...new Set(inYear.map(r=>r.month))].sort((a,b)=>b-a);
-            if(!months.includes(view.month))view.month=months[0];
-            const weeks=[...new Set(inYear.filter(r=>r.weekYear===view.year).map(r=>r.week))].sort((a,b)=>b-a);
-            if(!weeks.includes(view.week))view.week=weeks[0];
+            if(!months.includes(view.month))view.month=months[0]??null;
+            const weeks=[...new Set(all.filter(r=>r.weekYear===view.year).map(r=>r.week))].sort((a,b)=>b-a);
+            if(!weeks.includes(view.week))view.week=weeks[0]??null;
             const segments=[...new Set(all.map(r=>r.segment))].sort();
             if(view.segment!=='ALL'&&!segments.includes(view.segment))view.segment='ALL';
-            const selected=inYear.filter(r=>
-                (view.segment==='ALL'||r.segment===view.segment) &&
-                (view.mode==='WTD'?r.weekYear===view.year&&r.week===view.week :
-                 view.mode==='MTD'?r.month===view.month : true));
-            return {rows:selected,years,months,weeks,segments,mode:view.mode,year:view.year,month:view.month,week:view.week,segment:view.segment};
+            const period=view.mode==='WTD'?
+                all.filter(r=>r.weekYear===view.year&&r.week===view.week):inYear;
+            const selected=period.filter(r=>(view.segment==='ALL'||r.segment===view.segment)&&
+                (view.mode!=='MTD'||r.month===view.month));
+            return {rows:selected,years,months,weeks,segments,mode:view.mode,
+                year:view.year,month:view.month,week:view.week,segment:view.segment};
         }
         function historyAggregate(rows) {
-            const total=(key)=>rows.reduce((sum,r)=>sum+(r[key]??0),0);
-            const target=total('target'),sales=total('sales'),gap=total('gap');
-            const comparableSales=rows.filter(r=>r.target!==null).reduce((sum,r)=>sum+r.sales,0);
-            const deficit=total('deficit'),classified=total('classified'),unclassified=total('unclassified');
-            return {target,sales,gap,deficit,classified,unclassified,comparableSales,
+            const sum=k=>rows.reduce((v,r)=>v+(r[k]??0),0);
+            const target=sum('target'),sales=sum('sales'),gap=sum('gap');
+            const comparableSales=rows.filter(r=>r.target!==null&&r.sales!==null)
+                .reduce((v,r)=>v+r.sales,0);
+            return {target,sales,gap,deficit:sum('deficit'),classified:sum('classified'),
+                unclassified:sum('unclassified'),comparableSales,
                 rate:target>0?100*comparableSales/target:null,
                 missingTargets:rows.filter(r=>r.target===null).length,
+                missingSales:rows.filter(r=>r.sales===null).length,
+                missingGaps:rows.filter(r=>r.gap===null).length,
+                inferredSales:rows.filter(r=>r.inferredSales).length,
                 days:new Set(rows.map(r=>r.date)).size};
         }
         function historyBuildSummary(selected) {
@@ -1734,41 +1739,30 @@
             const rows=selected.rows,agg=historyAggregate(rows);
             const byChannel=new Map(),byBucket=new Map();
             function update(map,key,r) {
-                if(!map.has(key))map.set(key,{name:key,target:0,sales:0,gap:0,deficit:0,classified:0,unclassified:0,missingTargets:0});
+                if(!map.has(key))map.set(key,{name:key,target:0,sales:0,gap:0,
+                    deficit:0,classified:0,unclassified:0,comparableSales:0,
+                    missingTargets:0,missingSales:0});
                 const a=map.get(key);
-                for(const field of ['target','sales','gap','deficit','classified','unclassified'])a[field]+=r[field]??0;
+                for(const field of ['target','sales','gap','deficit','classified','unclassified'])
+                    a[field]+=r[field]??0;
                 if(r.target===null)a.missingTargets++;
+                if(r.sales===null)a.missingSales++;
+                if(r.target!==null&&r.sales!==null)a.comparableSales+=r.sales;
             }
-            for(const r of rows){
+            for(const r of rows) {
                 update(byChannel,r.segment,r);
-                let bucket=selected.mode==='WTD'||selected.mode==='MTD'?r.date :
-                    selected.mode==='YTD'?r.date.slice(0,7) :
+                const bucket=selected.mode==='WTD'||selected.mode==='MTD'?r.date:
+                    selected.mode==='YTD'?r.date.slice(0,7):
                     r.weekYear+'-S'+String(r.week).padStart(2,'0');
                 update(byBucket,bucket,r);
             }
             const channels=[...byChannel.values()].sort((a,b)=>a.gap-b.gap);
             const buckets=[...byBucket.values()].sort((a,b)=>a.name.localeCompare(b.name));
-            const selectedKeys=new Set(rows.map(r=>r.weekYear+'|'+r.week+'|'+r.segment.toLowerCase()));
-            const groupAll=new Map();
-            for(const r of State.recapRows){
-                const key=r.weekYear+'|'+r.week+'|'+r.segment.toLowerCase();
-                if(!groupAll.has(key))groupAll.set(key,[]);
-                groupAll.get(key).push(r);
-            }
             const causeSums=Object.fromEntries(HISTORY_CAUSES.map(c=>[c,0]));
-            let coveredClassified=0,excludedWeeks=new Set(),matchedGroups=0;
-            for(const r of State.historyRows){
-                if(selected.segment!=='ALL'&&r.segment!==selected.segment)continue;
-                const key=r.year+'|'+r.week+'|'+r.segment.toLowerCase();
-                if(!selectedKeys.has(key))continue;
-                const allInWeek=groupAll.get(key)||[];
-                if(!allInWeek.length || !allInWeek.every(x=>rows.includes(x))){
-                    excludedWeeks.add('S'+r.week);continue;
-                }
-                for(const name of HISTORY_CAUSES)causeSums[name]+=r.causes[name]??0;
-                coveredClassified+=r.classified;matchedGroups++;
-            }
-            const causes=Object.entries(causeSums).map(([name,loss])=>({name,loss})).sort((a,b)=>b.loss-a.loss);
+            // Pertes depuis RECAP_VT exclusivement : HISTORIQUE_HEBDO est un contrôle.
+            for(const r of rows)if(r.cause)causeSums[r.cause]+=r.deficit;
+            const causes=Object.entries(causeSums).map(([name,loss])=>({name,loss}))
+                .sort((a,b)=>b.loss-a.loss);
             const sourceDates=new Set(rows.map(r=>r.date));
             const mainRows=State.raw.filter(r=>r._DATE_SORT>0&&sourceDates.has(getPlotlyDate(r)));
             let mainSales=0,recapMatchedSales=0;
@@ -1776,19 +1770,18 @@
             if(selected.segment==='ALL'){
                 for(const r of mainRows)for(const [col,meta] of Object.entries(State.colMeta))
                     if(meta.isData)mainSales+=r[col]??0;
-                recapMatchedSales=rows.filter(r=>mainDates.has(r.date)).reduce((v,r)=>v+r.sales,0);
+                recapMatchedSales=rows.filter(r=>mainDates.has(r.date))
+                    .reduce((v,r)=>v+(r.sales??0),0);
             }
-            // Référence commerciale en calendrier réel : indépendante de la couverture partielle RECAP_VT.
-            // Le rapprochement ci-dessus conserve séparément les seules dates communes.
             const selectedDates=[...sourceDates].sort(),lastSelected=selectedDates.at(-1);
             let calendarFrom=null;
             if(lastSelected){
                 if(selected.mode==='WTD'){
-                    const monday=new Date(lastSelected+'T00:00:00Z');
-                    monday.setUTCDate(monday.getUTCDate()-(monday.getUTCDay()||7)+1);
-                    calendarFrom=monday.toISOString().slice(0,10);
-                }else if(selected.mode==='MTD')calendarFrom=String(selected.year)+'-'+String(selected.month).padStart(2,'0')+'-01';
-                else calendarFrom=String(selected.year)+'-01-01';
+                    const b=analysisIsoWeekBounds(selected.year,selected.week);
+                    calendarFrom=b?.monday.toISOString().slice(0,10)??null;
+                } else if(selected.mode==='MTD'){
+                    calendarFrom=String(selected.year)+'-'+String(selected.month).padStart(2,'0')+'-01';
+                } else calendarFrom=String(selected.year)+'-01-01';
             }
             const commercialRows=selected.segment==='ALL'&&calendarFrom&&lastSelected?
                 State.raw.filter(r=>{
@@ -1802,14 +1795,37 @@
                 commercialTarget+=r['Objectif fixé']||0;
                 for(const col of salesCols)commercialSales+=r[col]||0;
             }
-            const commercialReference={
-                from:calendarFrom,to:lastSelected,sales:commercialSales,target:commercialTarget,
+            const commercialReference={from:calendarFrom,to:lastSelected,
+                sales:commercialSales,target:commercialTarget,
                 days:new Set(commercialRows.map(r=>getPlotlyDate(r))).size,
-                comparable:selected.segment==='ALL',available:commercialRows.length>0
-            };
-            const incidents=rows.filter(r=>r.comment||r.deficit>0).sort((a,b)=>b.date.localeCompare(a.date)||b.deficit-a.deficit);
-            return {selected,agg,channels,buckets,causes,coveredClassified,excludedWeeks:[...excludedWeeks].sort(),
-                matchedGroups,mainSales,recapMatchedSales,mainDates:mainDates.size,commercialReference,incidents};
+                comparable:selected.segment==='ALL',available:commercialRows.length>0};
+            // WTD : comparaison avec les mêmes jours ISO de S-1, pas 4 contre 7 jours.
+            let comparison=null;
+            if(selected.mode==='WTD'&&rows.length){
+                const weekdaySet=new Set([...sourceDates].map(x=>
+                    new Date(x+'T00:00:00Z').getUTCDay()));
+                const bounds=analysisIsoWeekBounds(selected.year,selected.week);
+                if(bounds){
+                    const from=new Date(bounds.monday.getTime()-7*86400000);
+                    const until=new Date(bounds.monday.getTime()-86400000);
+                    const previousRows=State.recapRows.filter(r=>{
+                        const t=new Date(r.date+'T00:00:00Z');
+                        return t>=from&&t<=until&&weekdaySet.has(t.getUTCDay())&&
+                            (selected.segment==='ALL'||r.segment===selected.segment);
+                    });
+                    if(previousRows.length){
+                        const previous=historyAggregate(previousRows);
+                        comparison={current:agg,previous,days:weekdaySet.size,
+                            salesChange:previous.sales?100*(agg.sales-previous.sales)/previous.sales:null,
+                            rateChange:agg.rate!==null&&previous.rate!==null?agg.rate-previous.rate:null};
+                    }
+                }
+            }
+            const incidents=rows.filter(r=>r.comment||r.deficit>0)
+                .sort((a,b)=>b.date.localeCompare(a.date)||b.deficit-a.deficit);
+            const audit=State.historyRows.length?historyAuditSummary():null;
+            return {selected,agg,channels,buckets,causes,audit,comparison,mainSales,
+                recapMatchedSales,mainDates:mainDates.size,commercialReference,incidents};
         }
         function renderHistoryDashboard() {
             if(!canAccessAnalysis())return;
