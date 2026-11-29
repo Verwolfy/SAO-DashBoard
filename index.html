@@ -839,7 +839,7 @@
                     <div class="flex flex-wrap justify-between items-start gap-3">
                         <div>
                             <h2 class="text-xl font-bold text-gray-900 dark:text-white"><i class="fa-solid fa-clock-rotate-left text-indigo-500 mr-2"></i>Historique opérationnel</h2>
-                            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Base journalière RECAP_VT · causes consolidées HISTORIQUE_HEBDO</p>
+                            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">RECAP_VT : calculs journaliers et neuf causes · SYNTHESE_ANALYSE : diagnostic · HISTORIQUE_HEBDO : contrôle facultatif</p>
                         </div>
                         <button type="button" onclick="printAnalysisHistory()" class="px-3 py-2 text-sm font-semibold bg-gray-200 dark:bg-gray-700 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600"><i class="fa-solid fa-print mr-1"></i> Imprimer l'historique</button>
                     </div>
@@ -876,6 +876,8 @@
                     <div class="glass-panel rounded-xl p-3 border-t-2 border-gray-500"><p class="text-xs text-gray-500">Non classifiés</p><p id="historyKpiUnknown" class="text-xl font-bold mt-1">—</p></div>
                 </div>
                 <div id="historyCoverage" class="rounded-lg border border-indigo-300/50 bg-indigo-50/50 dark:bg-indigo-900/20 p-3 text-sm"></div>
+                <div id="historyWtdComparison" class="hidden rounded-lg border border-teal-300/60 bg-teal-50/50 dark:bg-teal-950/20 p-3 text-sm" role="status"></div>
+                <div id="historyAudit" class="rounded-lg border border-gray-300 dark:border-gray-700 p-3 text-sm" role="status">HISTORIQUE_HEBDO : contrôle en attente.</div>
                 <div id="historyReconciliation" class="rounded-lg border border-gray-300 dark:border-gray-700 p-3 text-sm"></div>
                 <div id="historyCommercialReference" class="rounded-lg border border-blue-300/70 bg-blue-50/60 dark:bg-blue-950/25 p-3 text-sm" role="status">Référence commerciale Ventes MTD : chargement...</div>
                 <div class="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -885,7 +887,7 @@
                     </section>
                     <section class="glass-panel rounded-xl p-4">
                         <h3 class="font-semibold mb-1">Déficits classifiés par cause</h3>
-                        <p class="text-xs text-gray-500 mb-2">Répartition HISTORIQUE_HEBDO · semaines intégralement couvertes seulement</p>
+                        <p class="text-xs text-gray-500 mb-2">Répartition RECAP_VT · neuf causes · toutes les journées de la sélection</p>
                         <div id="chartHistoryCauses" class="h-[350px] w-full"></div>
                     </section>
                 </div>
@@ -1833,8 +1835,9 @@
             const errors=[State.recapError,State.historyError].filter(Boolean);
             error.textContent=errors.join(' | ');error.classList.toggle('hidden',!errors.length);
             const sourceInfo=document.getElementById('historySourceStatus');
-            sourceInfo.textContent='RECAP_VT : '+State.recapRows.length+' lignes · HISTORIQUE_HEBDO : '+
-                State.historyRows.length+' lignes · SYNTHESE_ANALYSE : '+(State.analysis?'disponible':'en attente');
+            sourceInfo.textContent='RECAP_VT : '+State.recapRows.length+' lignes · SYNTHESE_ANALYSE : '+
+                (State.analysis?'disponible':'en attente')+' · HISTORIQUE_HEBDO (contrôle) : '+
+                State.historyRows.length+' lignes';
             if(!State.recapRows.length){
                 document.getElementById('historyPeriodInfo').textContent='Historique journalier indisponible.';
                 return;
@@ -1871,19 +1874,47 @@
                 historyKpiClassified:fmt(data.agg.classified),historyKpiUnknown:fmt(data.agg.unclassified)
             }))document.getElementById(key).textContent=value;
             const warnings=[];
-            if(data.agg.missingTargets)warnings.push(data.agg.missingTargets+' lignes sans objectif explicite : le taux compare uniquement les ventes dotées d’un objectif.');
-            if(v.mode==='YTD'||v.mode==='HIST')warnings.push('Cumul partiel : RECAP_VT ne couvre pas toute l’année.');
-            if(data.excludedWeeks.length)warnings.push('Répartition des causes non ventilable au calendrier : '+data.excludedWeeks.join(', ')+' exclue(s) du Pareto.');
-            const recapClassedIncluded=s.rows.filter(r=>{
-                const key=r.weekYear+'|'+r.week+'|'+r.segment.toLowerCase();
-                const all=State.recapRows.filter(x=>x.weekYear+'|'+x.week+'|'+x.segment.toLowerCase()===key);
-                return all.length&&all.every(x=>s.rows.includes(x));
-            }).reduce((sum,r)=>sum+r.classified,0);
-            if(data.matchedGroups&&Math.abs(recapClassedIncluded-data.coveredClassified)>0.5)
-                warnings.push('Pertes classifiées : RECAP_VT et HISTORIQUE_HEBDO présentent un écart sur la sélection.');
-            if(!State.historyRows.length)warnings.push('Pareto indisponible : HISTORIQUE_HEBDO non chargé.');
-            document.getElementById('historyCoverage').textContent=warnings.length?warnings.join(' '):
-                'Période couverte dans les fichiers publiés ; les déficits bruts ne sont pas additionnés aux pertes classifiées.';
+            if(data.agg.missingTargets)warnings.push(
+                data.agg.missingTargets+' lignes sans objectif renseigné ; taux sur données comparables.');
+            if(data.agg.missingSales)warnings.push(
+                data.agg.missingSales+' lignes sans vente chiffrée (zéros non inventés).');
+            if(data.agg.inferredSales)warnings.push(
+                data.agg.inferredSales+' ventes nulles déduites de l’objectif et de l’écart.');
+            if(v.mode==='YTD'||v.mode==='HIST'){
+                const yearDates=State.recapRows.filter(r=>r.year===v.year).map(r=>r.date).sort();
+                if(yearDates.length&&yearDates[0]>v.year+'-01-01')
+                    warnings.push('Cumul '+v.year+' incomplet : première date du fichier '+frDate(yearDates[0])+'.');
+            }
+            document.getElementById('historyCoverage').textContent=warnings.length?
+                warnings.join(' '):
+                'Déficits bruts = déficits classifiés + non spécifiés ; ne pas additionner ces postes.';
+            const auditNode=document.getElementById('historyAudit');
+            if(!data.audit)auditNode.textContent=
+                'HISTORIQUE_HEBDO facultatif non chargé : le Pareto RECAP_VT reste disponible.';
+            else{
+                const a=data.audit;
+                auditNode.textContent='Contrôle HISTORIQUE_HEBDO : '+a.matched+
+                    ' lignes concordantes'+(a.invalid?' · '+a.invalid+
+                    ' lignes écartées (dates incohérentes, dont S16/2026)':'')+
+                    (a.mismatches.length?' · '+a.mismatches.length+' divergences':'')+
+                    (a.missing?' · '+a.missing+' groupes sans correspondance':'')+'.';
+                auditNode.className='rounded-lg border p-3 text-sm '+
+                    (a.invalid||a.mismatches.length||a.missing?
+                        'border-amber-400 bg-amber-50/50 dark:bg-amber-900/20':
+                        'border-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20');
+            }
+            const cmpNode=document.getElementById('historyWtdComparison');
+            cmpNode.classList.toggle('hidden',v.mode!=='WTD');
+            if(v.mode==='WTD'){
+                const cmp=data.comparison;
+                cmpNode.textContent=cmp?
+                    'Comparaison à durée équivalente avec S−1 ('+cmp.days+' jours ISO) : ventes '+
+                    fmt(cmp.previous.sales)+' → '+fmt(cmp.current.sales)+
+                    ' · évolution '+(cmp.salesChange===null?'N/D':percent(cmp.salesChange))+
+                    ' · réalisation '+percent(cmp.previous.rate)+' → '+percent(cmp.current.rate)+
+                    (cmp.rateChange===null?'':' · écart '+formatVal(cmp.rateChange)+' points.'):
+                    'Comparaison S−1 indisponible : pas de jours homologues dans RECAP_VT.';
+            }
             const rec=document.getElementById('historyReconciliation');
             if(v.segment!=='ALL')rec.textContent='Rapprochement Ventes MTD global non applicable au filtre canal : '+v.segment+'.';
             else if(!State.raw.length)rec.textContent='Rapprochement Ventes MTD indisponible (source commerciale non chargée).';
@@ -1905,7 +1936,7 @@
                 '<td class="p-3 text-right">'+(c.missingTargets?'† ':'')+fmt(c.target)+'</td>'+
                 '<td class="p-3 text-right">'+fmt(c.sales)+'</td>'+
                 '<td class="p-3 text-right">'+fmt(c.gap)+'</td>'+
-                '<td class="p-3 text-right">'+percent(c.missingTargets===0&&c.target>0?100*c.sales/c.target:null)+'</td>'+
+                '<td class="p-3 text-right">'+percent(c.target>0?100*c.comparableSales/c.target:null)+'</td>'+
                 '<td class="p-3 text-right">'+fmt(c.deficit)+'</td></tr>').join('');
             const shown=data.incidents.slice(0,30);
             document.getElementById('historyIncidentsCount').textContent=
@@ -2280,14 +2311,14 @@
                 '<div class="print-bar-row"><span>'+esc(c.name)+'</span>'+
                 '<div class="print-bar-track"><i class="print-bar '+(c.gap<0?'red':'green')+
                 '" style="width:'+Math.min(100,100*Math.abs(c.gap)/maxGap)+'%"></i></div>'+
-                '<b>'+fmt(c.gap)+'</b><small>'+pct(c.missingTargets===0&&c.target>0?100*c.sales/c.target:null)+'</small></div>').join('');
+                '<b>'+fmt(c.gap)+'</b><small>'+pct(c.target>0?100*c.comparableSales/c.target:null)+'</small></div>').join('');
             const causeRows=d.causes.map(c=>'<tr><td>'+esc(c.name)+'</td>'+
                 '<td class="num">'+fmt(c.loss)+'</td></tr>').join('');
             const channelRows=d.channels.map(c=>'<tr><td>'+esc(c.name)+'</td>'+
                 '<td class="num">'+fmt(c.target)+'</td>'+
                 '<td class="num">'+fmt(c.sales)+'</td>'+
                 '<td class="num">'+fmt(c.gap)+'</td>'+
-                '<td class="num">'+pct(c.missingTargets===0&&c.target>0?100*c.sales/c.target:null)+'</td>'+
+                '<td class="num">'+pct(c.target>0?100*c.comparableSales/c.target:null)+'</td>'+
                 '<td class="num">'+fmt(c.deficit)+'</td></tr>').join('');
             const detailRows=d.incidents.slice(0,18).map(r=>{
                 const date=new Date(r.date+'T00:00:00Z').toLocaleDateString('fr-FR',{timeZone:'UTC'});
@@ -2300,15 +2331,19 @@
                 headerPeriod+'</p><span>'+page+' / 3</span></div>';
             el.innerHTML=
                 '<div class="analysis-print-page">'+head('Analyse opérationnelle · WTD / MTD / YTD',1)+
-                '<div class="print-kpis">'+cards+'</div><p class="print-reconciliation">'+quality+'</p>'+
-                '<div class="print-charts"><section><h2>Déficits par cause (semaines complètes)</h2>'+causeBars+
+                '<div class="print-kpis">'+cards+'</div><p class="print-reconciliation">'+quality+'</p><p>'+
+                esc(document.getElementById('historyWtdComparison').classList.contains('hidden')?'':
+                    document.getElementById('historyWtdComparison').textContent)+'</p>'+
+                '<div class="print-charts"><section><h2>Déficits par cause (RECAP_VT, période exacte)</h2>'+causeBars+
                 '</section><section><h2>Écart net par canal</h2>'+channelBars+'</section></div></div>'+
                 '<div class="analysis-print-page">'+head('Détail de la période',2)+
                 '<section><h2>Performance commerciale par canal</h2>'+
                 '<table><thead><tr><th>Canal</th><th>Objectif</th><th>Ventes</th><th>Écart</th><th>Taux</th><th>Déficits</th></tr></thead><tbody>'+
-                channelRows+'</tbody></table><p>'+commercialReference+'</p></section><section><h2>Six causes classifiées</h2>'+
+                channelRows+'</tbody></table><p>'+commercialReference+'</p></section><section><h2>Neuf causes classifiées</h2>'+
                 '<table><thead><tr><th>Cause</th><th>Déficit attribué (t)</th></tr></thead><tbody>'+
-                causeRows+'</tbody></table><p>'+quality+'</p><p>'+reconciliation+'</p></section></div>'+
+                causeRows+'</tbody></table><p>'+quality+'</p><p>'+
+                esc(document.getElementById('historyAudit').textContent)+'</p><p>'+
+                reconciliation+'</p></section></div>'+
                 '<div class="analysis-print-page">'+head('Incidents et commentaires',3)+
                 '<section><h2>'+Math.min(18,d.incidents.length)+' incidents récents sur '+d.incidents.length+'</h2>'+
                 '<table><thead><tr><th>Date</th><th>Canal</th><th>Déficit</th><th>Catégories</th><th>Commentaire</th></tr></thead><tbody>'+
