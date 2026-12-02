@@ -228,7 +228,7 @@
                 </button>
                 <button onclick="switchTab('ANALYSE')" id="tabAnalyse" data-tab="ANALYSE" class="tab-btn px-4 py-1.5 text-sm font-bold rounded-md bg-transparent text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white flex flex-col items-start gap-0.5">
                     <div class="flex items-center gap-2"><i class="fa-solid fa-chart-column"></i> Analyse Hebdomadaire</div>
-                    <div class="text-[10px] font-normal opacity-80 pl-6">MAJ : <span id="majAnalyse">--/--/----</span>/<span id="majAnalyseWeek">S--</span></div>
+                    <div class="text-[10px] font-normal opacity-80 pl-6">MAJ : <span id="majAnalyse">--/--/----</span></div>
                 </button>
             </div>
 
@@ -1673,6 +1673,7 @@
                             const rows=parser(res.data);
                             State[rowsKey]=rows;
                             State[errorKey]='';
+                            if(rowsKey==='recapRows')updateAnalysisNavigation();
                         }catch(error){
                             State[errorKey]=publishedCsvErrorMessage(error);
                         }
@@ -2017,11 +2018,13 @@
         }
 
         function updateAnalysisNavigation() {
-            const a = State.analysis;
-            const info = getAnalysisSalesPeriod(a);
-            document.getElementById('majAnalyse').textContent = info.lastSalesDate ?
-                info.lastSalesDate.toLocaleDateString('fr-FR', {timeZone:'UTC'}) : '--/--/----';
-            document.getElementById('majAnalyseWeek').textContent = a?.week ? 'Semaine ' + a.week : 'S--';
+            // La MAJ de l'onglet 3 reflète la dernière date du CSV RECAP_VT,
+            // indépendamment de la semaine du rapport et des filtres affichés.
+            const latest = State.recapRows.reduce((max,r)=>
+                r.date && r.date > max ? r.date : max, '');
+            document.getElementById('majAnalyse').textContent = latest ?
+                new Date(latest + 'T00:00:00Z').toLocaleDateString('fr-FR', {timeZone:'UTC'}) :
+                '--/--/----';
         }
 
         function renderAnalysisTab() {
